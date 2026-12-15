@@ -18,7 +18,7 @@ from config import Config
 
 log = logging.getLogger("asr")
 FRAME_S = FRAME / SR
-LIMIAR_IDIOMA = 0.3  # com idioma fixo: abaixo desta probabilidade do idioma escolhido, a fala e ignorada
+LIMIAR_IDIOMA = 0.3  # so no modo auto: abaixo desta probabilidade do idioma escolhido, a fala e ignorada
 
 
 @dataclass
@@ -105,16 +105,14 @@ class StreamingTranscriber(threading.Thread):
                 vad_filter=True, vad_parameters={"min_silence_duration_ms": 300},
                 condition_on_previous_text=False, without_timestamps=True, temperature=0.0)
 
-        # Detecta o idioma antes (o texto so e decodificado ao percorrer os segmentos).
+        if self.lang is not None:
+            # Idioma fixo: nao detecta, decodifica direto no idioma escolhido (mais rapido).
+            segs, _ = run(self.lang)
+            return " ".join(s.text.strip() for s in segs).strip(), self.lang
+
+        # Modo auto: detecta o idioma e decodifica nele.
         segs, info = run(None)
-        lang = info.language
-        if self.lang is not None and lang != self.lang:
-            # Idioma fixo escolhido: ignora a fala de outros idiomas.
-            if self._prob(info, self.lang) < LIMIAR_IDIOMA:
-                return "", self.lang
-            segs, info = run(self.lang)
-            lang = self.lang
-        return " ".join(s.text.strip() for s in segs).strip(), lang
+        return " ".join(s.text.strip() for s in segs).strip(), info.language
 
     def _emit(self, kind: str, frames: list, t_cap: float, first_idx: int) -> None:
         audio = np.concatenate(frames)

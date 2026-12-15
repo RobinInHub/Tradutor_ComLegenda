@@ -26,7 +26,7 @@ log = logging.getLogger("traducao")
 # False: so aparece a legenda ja traduzida (a frase final). True: mostra tambem os textos
 # parciais, no idioma original, enquanto a frase ainda esta sendo falada.
 MOSTRAR_PARCIAIS = False
-PAUSA_APOS_FALHA_S = 20.0
+PAUSA_APOS_FALHA_S = 8.0
 
 
 @dataclass
@@ -53,13 +53,13 @@ class Translator:
         self.target = cfg.target_lang
         self.mode = cfg.translator
         self.cache: "OrderedDict[tuple, str]" = OrderedDict()
-        self._argos_ok: dict[str, bool] = {}
+        self._argos_ok: dict[str, bool] = {}  # so guarda sucessos: se falhar, tenta de novo depois
         self._fail_until = 0.0  # apos uma falha, nao tenta de novo por alguns segundos
 
     # ---- Argos ------------------------------------------------------------
     def _argos_ready(self, src: str) -> bool:
-        if src in self._argos_ok:
-            return self._argos_ok[src]
+        if self._argos_ok.get(src):
+            return True
         ok = False
         try:
             import argostranslate.package as pkg
@@ -85,14 +85,26 @@ class Translator:
             ok = have()
         except Exception:
             log.exception("Argos indisponivel")
-        self._argos_ok[src] = ok
+        if ok:
+            self._argos_ok[src] = True
         return ok
 
     def _argos(self, text: str, src: str) -> str:
         if not self._argos_ready(src):
-            return text
+            raise RuntimeError(f"Argos sem pacote de idioma {src} -> {base(self.target)}")
         import argostranslate.translate as tr
         return tr.translate(text, src, base(self.target))
+
+    def warmup(self, src: str) -> None:
+        """Carrega o Argos antes da primeira fala (a primeira traducao carrega modelo e divisor de frases)."""
+        if self.mode != "argos" or src in ("auto", "") or base(src) == base(self.target):
+            return
+        t = time.monotonic()
+        try:
+            self._argos("Hello.", src)
+            log.info("Argos pronto (%.0f ms).", (time.monotonic() - t) * 1000)
+        except Exception as e:
+            log.error("Argos nao ficou pronto: %s", e)
 
     # ---- Online -----------------------------------------------------------
     def _deepl(self, text: str, src: str) -> str:
@@ -142,9 +154,11 @@ class TranslatorWorker(threading.Thread):
     def __init__(self, cfg: Config, in_q: "queue.Queue", out_q: "queue.Queue",
                  stop: threading.Event) -> None:
         super().__init__(daemon=True, name="traducao")
+        self.cfg = cfg
         self.tr, self.in_q, self.out_q, self.stop = Translator(cfg), in_q, out_q, stop
 
     def run(self) -> None:
+        self.tr.warmup(self.cfg.source_lang)
         while not self.stop.is_set():
             try:
                 items = [self.in_q.get(timeout=0.2)]

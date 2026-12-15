@@ -3,23 +3,18 @@ from __future__ import annotations
 
 import logging
 import os
-import threading
-import time
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Optional
 
 from config import BASE
 
-# Definidos antes de qualquer import do huggingface_hub. O backend Xet pode travar em 0 MB no
-# Windows; com ele desligado o download usa HTTPS comum e o andamento aparece na pasta.
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
-os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
-os.environ.setdefault("HF_HUB_ETAG_TIMEOUT", "30")
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
 log = logging.getLogger("modelos")
 PASTA = BASE / "modelos"
-ARQUIVOS = ["config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.*"]
 
 # nome: (repositorio no Hugging Face, multilingue, tamanho aproximado em MB, descricao)
 # Os tamanhos sao estimativas (parametros x 2 bytes); small e medido (483 MB).
@@ -74,53 +69,55 @@ def descricao(nome: str) -> str:
     return f"{'multilingue' if multi else 'so ingles'} | {tam} | {desc} | {estado}"
 
 
-def _tamanho(d: Path) -> int:
-    total = 0
-    for p in d.rglob("*"):
-        try:
-            if p.is_file():
-                total += p.stat().st_size
-        except OSError:
-            pass
-    return total
+def _curl() -> str:
+    exe = shutil.which("curl.exe") or shutil.which("curl")
+    if not exe:
+        raise RuntimeError("curl.exe nao encontrado (ele vem com o Windows 10 e 11).")
+    return exe
 
 
-def baixar(nome: str, tentativas: int = 3) -> Path:
-    """Baixa o modelo para modelos/<nome>, registrando o andamento no log."""
+def _baixar_arquivo(repo: str, arq: str, destino: Path, obrigatorio: bool, tentativas: int = 4) -> bool:
+    """Baixa um arquivo com curl.exe (mostra o progresso e retoma se cair). False se nao existe no repositorio."""
+    final = destino / arq
+    if final.is_file() and final.stat().st_size > 0:
+        log.info("%s ja existe, pulando.", arq)
+        return True
+    parcial = destino / (arq + ".part")
+    url = f"https://huggingface.co/{repo}/resolve/main/{arq}"
+    cmd = [_curl(), "-f", "-L", "-C", "-", "--connect-timeout", "30", "--retry", "3",
+           "--retry-delay", "3", "-o", str(parcial), url]
+    rc = 1
+    for i in range(1, tentativas + 1):
+        log.info("Baixando %s (tentativa %d/%d): %s", arq, i, tentativas, url)
+        rc = subprocess.run(cmd).returncode
+        if rc == 0 or rc == 22:  # 22 = HTTP 404 e semelhantes
+            break
+    if rc == 0:
+        parcial.replace(final)
+        log.info("%s baixado.", arq)
+        return True
+    if rc == 22 and not obrigatorio:
+        log.info("%s nao existe neste modelo, pulando.", arq)
+        return False
+    raise RuntimeError(f"curl falhou em {arq} (codigo {rc}).")
+
+
+def baixar(nome: str) -> Path:
+    """Baixa o modelo para modelos/<nome> com curl.exe e marca como instalado no fim."""
     if nome not in CATALOGO:
         raise ValueError(f"Modelo desconhecido: {nome}")
-    from huggingface_hub import snapshot_download
-
-    repo, _, mb, _ = CATALOGO[nome]
+    repo = CATALOGO[nome][0]
     destino = caminho(nome)
     destino.mkdir(parents=True, exist_ok=True)
-    parar = threading.Event()
-
-    def acompanhar() -> None:
-        ultimo, parado = -1, 0
-        while not parar.wait(3):
-            atual = _tamanho(destino)
-            parado = parado + 3 if atual == ultimo else 0
-            ultimo = atual
-            aviso = f" (sem progresso ha {parado} s)" if parado >= 30 else ""
-            log.info("Baixando %s: %.0f MB de ~%d MB%s", nome, atual / 1e6, mb, aviso)
-
-    threading.Thread(target=acompanhar, daemon=True).start()
-    try:
-        for i in range(1, tentativas + 1):
-            try:
-                log.info("Baixando '%s' de %s (tentativa %d/%d) ...", nome, repo, i, tentativas)
-                snapshot_download(repo, local_dir=str(destino), allow_patterns=ARQUIVOS)
-                break
-            except Exception as e:
-                log.error("Falha no download (%s): %s", nome, e)
-                if i == tentativas:
-                    raise
-                time.sleep(3)
-    finally:
-        parar.set()
-    if not (destino / "model.bin").is_file():
-        raise RuntimeError(f"Download incompleto: {destino / 'model.bin'} nao foi criado.")
+    for arq in ("config.json", "tokenizer.json"):
+        _baixar_arquivo(repo, arq, destino, True)
+    _baixar_arquivo(repo, "preprocessor_config.json", destino, False)
+    if not _baixar_arquivo(repo, "vocabulary.json", destino, False):
+        _baixar_arquivo(repo, "vocabulary.txt", destino, True)
+    _baixar_arquivo(repo, "model.bin", destino, True)
+    modelo = destino / "model.bin"
+    if not modelo.is_file() or modelo.stat().st_size < 10_000_000:
+        raise RuntimeError(f"Download incompleto: {modelo}")
     (destino / ".ok").write_text("ok", encoding="utf-8")
     log.info("Modelo '%s' instalado em %s", nome, destino)
     return destino

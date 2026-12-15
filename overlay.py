@@ -12,6 +12,7 @@ from config import Config
 from translator import Subtitle
 
 KEY = "#010101"  # cor tornada transparente no Windows
+MAX_ITENS = 30
 
 
 def wrap(text: str, width: int, max_lines: int) -> str:
@@ -24,6 +25,9 @@ class Overlay:
                  on_close: Callable[[], None], master: Optional[tk.Misc] = None) -> None:
         self.cfg, self.q, self.on_final, self.on_close = cfg, sub_q, on_final, on_close
         self.alive = True
+        self.items: list = []      # frases finais: [t_chegada, original, traducao]
+        self.partial: Optional[list] = None
+        self._sig: object = None
         r = self.root = tk.Toplevel(master) if master is not None else tk.Tk()
         r.overrideredirect(True)
         r.attributes("-topmost", True)
@@ -39,7 +43,6 @@ class Overlay:
         self.cv = tk.Canvas(r, width=w, height=h, bg=KEY, highlightthickness=0)
         self.cv.pack(fill="both", expand=True)
         self.w, self.h = w, h
-        self.last = time.monotonic()
         for wd in (r, self.cv):
             wd.bind("<Button-1>", lambda e: setattr(self, "_d", (e.x, e.y)))
             wd.bind("<B1-Motion>", self._drag)
@@ -76,18 +79,42 @@ class Overlay:
                                         anchor=anchor, justify="center")
         self.cv.create_text(x, y, text=txt, font=font, fill=color, anchor=anchor, justify="center")
 
-    def draw(self, orig: str, trad: str, partial: bool) -> None:
+    def draw(self) -> None:
+        """Empilha as traducoes de baixo para cima: a mais nova embaixo; cada uma some no seu tempo."""
         c = self.cfg
+        now = time.monotonic()
+        self.items = [it for it in self.items if now - it[0] <= c.hide_after_s][-MAX_ITENS:]
+        if self.partial and now - self.partial[0] > c.hide_after_s:
+            self.partial = None
+        vis = list(self.items) + ([self.partial] if self.partial else [])
+        sig = tuple((id(it), it[2]) for it in vis)
+        if sig == self._sig:
+            return
+        self._sig = sig
         self.cv.delete("all")
-        cor = "#ffe9a8" if partial else "white"
         n = c.max_chars_line
+        lh = int(c.font_size * 1.9)   # altura de uma linha da traducao
+        oh = int(c.font_size * 1.2)   # altura de uma linha do original
         y = self.h - 6
-        self._text(self.w // 2, y, wrap(trad, n, c.max_lines), c.font_size, cor, "s")
-        if c.show_original and orig and orig != trad:
-            n_tr = len(wrap(trad, n, c.max_lines).split("\n"))
-            y2 = y - n_tr * int(c.font_size * 1.9)
-            self._text(self.w // 2, y2, wrap(orig, int(n * 1.3), c.max_lines),
-                       int(c.font_size * 0.6), "#b8d8ff", "s")
+        for i, it in enumerate(reversed(vis)):
+            _, orig, trad = it
+            linhas = textwrap.wrap(trad, n) or [""]
+            ol = []
+            if c.show_original and orig and orig != trad:
+                ol = textwrap.wrap(orig, int(n * 1.3))[-2:]
+            altura = len(linhas) * lh + len(ol) * oh
+            if altura > y:
+                if i > 0:
+                    break  # nao cabe mais: as frases mais antigas ficam de fora
+                ol = []
+                linhas = linhas[-max(1, y // lh):]  # a mais nova sempre aparece (o final dela)
+            cor = "#ffe9a8" if it is self.partial else "white"
+            self._text(self.w // 2, y, "\n".join(linhas), c.font_size, cor, "s")
+            y -= len(linhas) * lh
+            if ol:
+                self._text(self.w // 2, y, "\n".join(ol), int(c.font_size * 0.6), "#b8d8ff", "s")
+                y -= len(ol) * oh
+            y -= 4
 
     def tick(self) -> None:
         if not self.alive:
@@ -95,14 +122,16 @@ class Overlay:
         try:
             while True:
                 s = self.q.get_nowait()
-                self.draw(s.original, s.translated, s.kind == "partial")
-                self.last = time.monotonic()
+                novo = [time.monotonic(), s.original, s.translated]
                 if s.kind == "final":
+                    self.items.append(novo)
+                    self.partial = None
                     self.on_final(s)
+                else:
+                    self.partial = novo
         except queue.Empty:
             pass
-        if time.monotonic() - self.last > self.cfg.hide_after_s:
-            self.cv.delete("all")
+        self.draw()
         self.root.after(40, self.tick)
 
     def run(self) -> None:

@@ -1,0 +1,8 @@
+faster-whisper>=1.0
+numpy
+PyYAML
+argostranslate
+pyaudiowpatch; sys_platform == "win32"
+sounddevice; sys_platform != "win32"
+nvidia-cublas-cu12; sys_platform == "win32"
+nvidia-cudnn-cu12; sys_platform == "win32"

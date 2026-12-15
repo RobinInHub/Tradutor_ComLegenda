@@ -17,6 +17,7 @@ from tkinter import filedialog, messagebox, ttk
 import yaml
 from dataclasses import asdict
 
+import instalador
 import modelos
 from config import BASE, Config, load_config
 from overlay import Overlay
@@ -67,6 +68,7 @@ class App:
         self.pipe = None
         self.overlay = None
         self.state = "idle"
+        self.baixando = None  # modelo sendo baixado na janela do CMD
         h = QueueHandler(self.logq)
         h.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
         logging.basicConfig(filename=BASE / "legenda.log", level=logging.INFO, encoding="utf-8",
@@ -153,17 +155,21 @@ class App:
         if modelos.instalado(nome):
             messagebox.showinfo("Baixar modelo", f"O modelo '{nome}' ja esta instalado.")
             return
-        self.btn_baixar.config(state="disabled")
-        self.set_status(f"Baixando {nome}...")
-        threading.Thread(target=self._baixar, args=(nome,), daemon=True).start()
+        if not instalador.abrir_cmd_admin(nome):
+            messagebox.showerror("Baixar modelo",
+                                 "Nao foi possivel abrir o CMD como administrador. "
+                                 "Se o Windows pediu permissao, ela precisa ser aceita.")
+            return
+        self.baixando = nome
+        self.set_status(f"Baixando {nome} na janela do CMD...")
+        log.info("CMD aberto para baixar '%s' em %s", nome, modelos.caminho(nome))
 
-    def _baixar(self, nome: str) -> None:
-        try:
-            modelos.baixar(nome)
-            self.events.put(("baixado", nome))
-        except Exception as e:
-            log.exception("falha ao baixar o modelo")
-            self.events.put(("erro_download", f"{nome}: {e}"))
+    def _check_download(self) -> None:
+        if self.baixando and modelos.instalado(self.baixando):
+            log.info("Modelo '%s' instalado.", self.baixando)
+            self.set_status(f"Modelo {self.baixando} instalado")
+            self.baixando = None
+            self.atualizar_modelo()
 
     def read_cfg(self) -> Config:
         cfg = Config()
@@ -257,6 +263,7 @@ class App:
         try:
             self._drain_log()
             self._drain_events()
+            self._check_download()
         except Exception:
             log.exception("erro na interface")
         finally:
@@ -281,15 +288,7 @@ class App:
                 tipo, dado = self.events.get_nowait()
             except queue.Empty:
                 return
-            if tipo == "baixado":
-                self.btn_baixar.config(state="normal")
-                self.set_status("Modelo baixado")
-                self.atualizar_modelo()
-            elif tipo == "erro_download":
-                self.btn_baixar.config(state="normal")
-                self.set_status("Falha no download")
-                messagebox.showerror("Falha no download", dado)
-            elif tipo == "ready":
+            if tipo == "ready":
                 self.pipe = dado
                 try:
                     log.info("Abrindo a janela da legenda...")

@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import queue
+import sys
 import threading
 import time
 import urllib.parse
@@ -13,10 +14,19 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Optional
 
+# Antes de importar o Argos: usa MiniSBD e nao o Stanza (cujos arquivos estavam com permissao negada).
+os.environ.setdefault("ARGOS_CHUNK_TYPE", "MINISBD")
+os.environ.setdefault("ARGOS_STANZA_AVAILABLE", "false")
+
 from asr import Utterance
 from config import Config
 
 log = logging.getLogger("traducao")
+
+# False: textos parciais aparecem no idioma original e so a frase final e traduzida
+# (traducao mais coerente e sem fila). True: traduz tambem os parciais.
+TRADUZIR_PARCIAIS = False
+PAUSA_APOS_FALHA_S = 20.0
 
 
 @dataclass
@@ -44,6 +54,7 @@ class Translator:
         self.mode = cfg.translator
         self.cache: "OrderedDict[tuple, str]" = OrderedDict()
         self._argos_ok: dict[str, bool] = {}
+        self._fail_until = 0.0  # apos uma falha, nao tenta de novo por alguns segundos
 
     # ---- Argos ------------------------------------------------------------
     def _argos_ready(self, src: str) -> bool:
@@ -105,6 +116,8 @@ class Translator:
     def translate(self, text: str, src: str) -> str:
         if self.mode in ("none", "whisper") or base(src) == base(self.target):
             return text
+        if time.monotonic() < self._fail_until:
+            return text
         k = (text, src)
         if k in self.cache:
             self.cache.move_to_end(k)
@@ -113,7 +126,9 @@ class Translator:
             fn = {"argos": self._argos, "deepl": self._deepl, "google": self._google}[self.mode]
             out = fn(text, src)
         except Exception:
-            log.exception("falha na traducao (%s)", self.mode)
+            log.error("falha na traducao (%s): %s | nova tentativa em %.0f s",
+                      self.mode, sys.exc_info()[1], PAUSA_APOS_FALHA_S)
+            self._fail_until = time.monotonic() + PAUSA_APOS_FALHA_S
             return text
         self.cache[k] = out
         if len(self.cache) > 2000:
@@ -141,6 +156,11 @@ class TranslatorWorker(threading.Thread):
                 except queue.Empty:
                     break
             finais = [u for u in items if u.kind == "final"]
+            if not finais and not TRADUZIR_PARCIAIS:
+                u = items[-1]  # parcial: mostra o original, sem gastar tempo traduzindo
+                self.out_q.put(Subtitle(u.kind, u.text, u.text, u.lang, u.t0, u.t1, u.t_cap,
+                                        u.wait_ms, u.asr_ms, 0.0))
+                continue
             for u in (finais or [items[-1]]):
                 t = time.monotonic()
                 out = self.tr.translate(u.text, u.lang)

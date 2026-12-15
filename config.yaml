@@ -5,14 +5,14 @@ target_lang: pt-BR
 # Reconhecimento (faster-whisper)
 model: small             # tiny | base | small | distil-large-v3 (so ingles) | pasta local (ex: C:/modelos/whisper-small)
 device: auto             # auto (CUDA float16 -> CPU int8) | cuda | cpu
-beam_size: 1             # 1 = mais rapido; 3-5 = mais preciso
+beam_size: 3             # 1 = mais rapido; 3-5 = mais preciso
 
 # Janela deslizante
-step_s: 1.2              # intervalo entre textos parciais
-max_utterance_s: 10.0    # tamanho maximo de cada trecho
-endpoint_silence_s: 0.9  # silencio que finaliza a frase
+step_s: 2.0              # intervalo entre textos parciais
+max_utterance_s: 14.0    # tamanho maximo de cada trecho
+endpoint_silence_s: 1.2  # silencio que finaliza a frase
 preroll_s: 0.3
-energy_threshold: 0.006  # sensibilidade (menor = mais sensivel)
+energy_threshold: 0.01   # sensibilidade (menor = mais sensivel)
 max_queue_s: 3.0         # descarta audio mais velho que isso
 
 # Audio

@@ -46,6 +46,8 @@ CAMPOS = [
     ("hide_after_s", "Segundos na tela", "entry", None),
     ("step_s", "Intervalo dos parciais (s)", "entry", None),
     ("endpoint_silence_s", "Silencio que fecha a frase (s)", "entry", None),
+    ("max_utterance_s", "Duracao maxima do trecho (s)", "entry", None),
+    ("beam_size", "Precisao (beam, 1 a 5)", "entry", None),
     ("energy_threshold", "Sensibilidade (menor = mais)", "entry", None),
     ("show_original", "Mostrar o texto original", "check", None),
     ("save_srt", "Salvar .srt", "check", None),
@@ -57,7 +59,7 @@ class App:
     def __init__(self) -> None:
         self.root = tk.Tk()
         self.root.title("Legenda PT")
-        self.root.geometry("560x720")
+        self.root.geometry("560x780")
         self.cfg, _ = load_config([])
         self.logq: queue.Queue = queue.Queue()
         self.events: queue.Queue = queue.Queue()
@@ -70,12 +72,17 @@ class App:
                             format="%(asctime)s %(levelname)s %(name)s: %(message)s")
         logging.getLogger().addHandler(h)
         sys.excepthook = self._excepthook
+        self.root.report_callback_exception = self._excepthook
         self._build()
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self.root.after(150, self.poll)
 
     def _excepthook(self, et, ev, tb) -> None:
         logging.getLogger("app").error("erro nao tratado", exc_info=(et, ev, tb))
+        if self.state == "loading":
+            self.state = "idle"
+            self.btn.config(state="normal")
+            self.set_status("Erro")
         messagebox.showerror("Erro", f"{ev}\n\nDetalhes em legenda.log")
 
     # ---- interface ------------------------------------------------------
@@ -133,7 +140,7 @@ class App:
             else:
                 val = str(raw).strip()
             setattr(cfg, key, val)
-        for key in ("max_utterance_s", "preroll_s", "max_queue_s", "beam_size", "max_chars_line",
+        for key in ("preroll_s", "max_queue_s", "max_chars_line",
                     "overlay_bottom_margin", "output_dir"):
             setattr(cfg, key, getattr(self.cfg, key))
         return cfg
@@ -198,33 +205,51 @@ class App:
 
     def poll(self) -> None:
         try:
-            while True:
+            self._drain_log()
+            self._drain_events()
+        except Exception:
+            log.exception("erro na interface")
+        finally:
+            self.root.after(150, self.poll)
+
+    def _drain_log(self) -> None:
+        while True:
+            try:
                 linha = self.logq.get_nowait()
-                self.text.config(state="normal")
-                self.text.insert("end", linha + "\n")
-                if int(self.text.index("end-1c").split(".")[0]) > 400:
-                    self.text.delete("1.0", "100.0")
-                self.text.see("end")
-                self.text.config(state="disabled")
-        except queue.Empty:
-            pass
-        try:
-            while True:
+            except queue.Empty:
+                return
+            self.text.config(state="normal")
+            self.text.insert("end", linha + "\n")
+            if int(self.text.index("end-1c").split(".")[0]) > 400:
+                self.text.delete("1.0", "100.0")
+            self.text.see("end")
+            self.text.config(state="disabled")
+
+    def _drain_events(self) -> None:
+        while True:
+            try:
                 tipo, dado = self.events.get_nowait()
-                if tipo == "ready":
-                    self.pipe = dado
+            except queue.Empty:
+                return
+            if tipo == "ready":
+                self.pipe = dado
+                try:
+                    log.info("Abrindo a janela da legenda...")
                     self.overlay = Overlay(self.cfg, dado.sub_q, dado.on_final, self.stop, master=self.root)
-                    self.state = "running"
-                    self.btn.config(text="Parar", state="normal")
-                    self.set_status(f"Rodando ({dado.device})")
-                else:
-                    self.state = "idle"
-                    self.btn.config(state="normal")
-                    self.set_status("Erro ao iniciar")
-                    messagebox.showerror("Erro ao iniciar", dado)
-        except queue.Empty:
-            pass
-        self.root.after(150, self.poll)
+                except Exception as e:
+                    log.exception("falha ao abrir a legenda")
+                    self.stop()
+                    messagebox.showerror("Erro ao abrir a legenda", f"{type(e).__name__}: {e}")
+                    continue
+                self.state = "running"
+                self.btn.config(text="Parar", state="normal")
+                self.set_status(f"Rodando ({dado.device})")
+                log.info("Legenda aberta. Toque um audio para ver o texto.")
+            else:
+                self.state = "idle"
+                self.btn.config(state="normal")
+                self.set_status("Erro ao iniciar")
+                messagebox.showerror("Erro ao iniciar", dado)
 
 
 if __name__ == "__main__":

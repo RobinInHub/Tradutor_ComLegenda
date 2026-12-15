@@ -10,7 +10,11 @@ from typing import Optional
 
 from config import BASE
 
-os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "30")
+# Definidos antes de qualquer import do huggingface_hub. O backend Xet pode travar em 0 MB no
+# Windows; com ele desligado o download usa HTTPS comum e o andamento aparece na pasta.
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
+os.environ.setdefault("HF_HUB_ETAG_TIMEOUT", "30")
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
 log = logging.getLogger("modelos")

@@ -1,0 +1,231 @@
+"""Interface grafica do Legenda PT. Abra com Legenda.vbs (sem console) ou: pythonw app.pyw"""
+import os
+import sys
+
+# pythonw nao tem console: sem isso, qualquer print/tqdm quebraria o programa
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w")
+
+import logging
+import queue
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+import yaml
+from dataclasses import asdict
+
+from config import BASE, Config, load_config
+from overlay import Overlay
+from pipeline import Pipeline, audio_device_names
+
+log = logging.getLogger("app")
+
+
+class QueueHandler(logging.Handler):
+    def __init__(self, q: "queue.Queue") -> None:
+        super().__init__()
+        self.q = q
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.q.put(self.format(record))
+
+
+# (chave, rotulo, tipo, opcoes)
+CAMPOS = [
+    ("model", "Modelo (nome ou pasta)", "model", None),
+    ("device", "Dispositivo", "combo", ["auto", "cuda", "cpu"]),
+    ("source_lang", "Idioma falado", "combo", ["auto", "en", "es", "fr", "de", "it", "ja", "ko", "zh", "ru"]),
+    ("target_lang", "Idioma da legenda", "combo", ["pt-BR", "en", "es", "fr"]),
+    ("translator", "Tradutor", "combo", ["argos", "whisper", "deepl", "google", "none"]),
+    ("audio_device", "Dispositivo de audio", "audio", None),
+    ("font_size", "Tamanho da fonte", "entry", None),
+    ("max_lines", "Linhas da legenda", "entry", None),
+    ("hide_after_s", "Segundos na tela", "entry", None),
+    ("step_s", "Intervalo dos parciais (s)", "entry", None),
+    ("endpoint_silence_s", "Silencio que fecha a frase (s)", "entry", None),
+    ("energy_threshold", "Sensibilidade (menor = mais)", "entry", None),
+    ("show_original", "Mostrar o texto original", "check", None),
+    ("save_srt", "Salvar .srt", "check", None),
+    ("save_txt", "Salvar .txt", "check", None),
+]
+
+
+class App:
+    def __init__(self) -> None:
+        self.root = tk.Tk()
+        self.root.title("Legenda PT")
+        self.root.geometry("560x720")
+        self.cfg, _ = load_config([])
+        self.logq: queue.Queue = queue.Queue()
+        self.events: queue.Queue = queue.Queue()
+        self.pipe = None
+        self.overlay = None
+        self.state = "idle"
+        h = QueueHandler(self.logq)
+        h.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
+        logging.basicConfig(filename=BASE / "legenda.log", level=logging.INFO, encoding="utf-8",
+                            format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+        logging.getLogger().addHandler(h)
+        sys.excepthook = self._excepthook
+        self._build()
+        self.root.protocol("WM_DELETE_WINDOW", self.quit)
+        self.root.after(150, self.poll)
+
+    def _excepthook(self, et, ev, tb) -> None:
+        logging.getLogger("app").error("erro nao tratado", exc_info=(et, ev, tb))
+        messagebox.showerror("Erro", f"{ev}\n\nDetalhes em legenda.log")
+
+    # ---- interface ------------------------------------------------------
+    def _build(self) -> None:
+        f = ttk.Frame(self.root, padding=10)
+        f.pack(fill="x")
+        self.vars: dict = {}
+        for i, (key, rotulo, tipo, opcoes) in enumerate(CAMPOS):
+            val = getattr(self.cfg, key)
+            ttk.Label(f, text=rotulo).grid(row=i, column=0, sticky="w", pady=2)
+            if tipo == "check":
+                v = tk.BooleanVar(value=bool(val))
+                ttk.Checkbutton(f, variable=v).grid(row=i, column=1, sticky="w")
+            else:
+                v = tk.StringVar(value=str(val))
+                if tipo == "combo":
+                    w = ttk.Combobox(f, textvariable=v, values=opcoes, width=34)
+                elif tipo == "audio":
+                    w = ttk.Combobox(f, textvariable=v, values=[""] + audio_device_names(), width=34)
+                else:
+                    w = ttk.Entry(f, textvariable=v, width=37)
+                w.grid(row=i, column=1, sticky="we", pady=2)
+                if tipo == "model":
+                    ttk.Button(f, text="Pasta...", command=self.pick_model).grid(row=i, column=2, padx=4)
+            self.vars[key] = v
+        f.columnconfigure(1, weight=1)
+
+        b = ttk.Frame(self.root, padding=(10, 4))
+        b.pack(fill="x")
+        self.btn = ttk.Button(b, text="Iniciar", command=self.toggle)
+        self.btn.pack(side="left")
+        ttk.Button(b, text="Salvar configuracoes", command=self.save).pack(side="left", padx=8)
+        self.status = ttk.Label(b, text="Parado")
+        self.status.pack(side="left", padx=8)
+
+        self.text = tk.Text(self.root, height=14, wrap="word", state="disabled", font=("Consolas", 9))
+        self.text.pack(fill="both", expand=True, padx=10, pady=(4, 10))
+
+    def pick_model(self) -> None:
+        d = filedialog.askdirectory(title="Pasta do modelo (com model.bin)")
+        if d:
+            self.vars["model"].set(d)
+
+    def read_cfg(self) -> Config:
+        cfg = Config()
+        for key, v in self.vars.items():
+            default = getattr(cfg, key)
+            raw = v.get()
+            if isinstance(default, bool):
+                val = bool(raw)
+            elif isinstance(default, int):
+                val = int(float(raw))
+            elif isinstance(default, float):
+                val = float(raw)
+            else:
+                val = str(raw).strip()
+            setattr(cfg, key, val)
+        for key in ("max_utterance_s", "preroll_s", "max_queue_s", "beam_size", "max_chars_line",
+                    "overlay_bottom_margin", "output_dir"):
+            setattr(cfg, key, getattr(self.cfg, key))
+        return cfg
+
+    @staticmethod
+    def write_yaml(cfg: Config) -> None:
+        (BASE / "config.yaml").write_text(
+            yaml.safe_dump(asdict(cfg), allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+    def save(self) -> None:
+        try:
+            self.write_yaml(self.read_cfg())
+            self.set_status("Configuracoes salvas")
+        except ValueError as e:
+            messagebox.showerror("Valor invalido", str(e))
+
+    def set_status(self, t: str) -> None:
+        self.status.config(text=t)
+
+    # ---- controle -------------------------------------------------------
+    def toggle(self) -> None:
+        if self.state == "idle":
+            self.start()
+        elif self.state == "running":
+            self.stop()
+
+    def start(self) -> None:
+        try:
+            cfg = self.read_cfg()
+        except ValueError as e:
+            messagebox.showerror("Valor invalido", str(e))
+            return
+        self.cfg = cfg
+        self.state = "loading"
+        self.btn.config(state="disabled")
+        self.set_status("Carregando modelo...")
+        threading.Thread(target=self._boot, args=(cfg,), daemon=True).start()
+
+    def _boot(self, cfg: Config) -> None:
+        try:
+            p = Pipeline(cfg)
+            p.start()
+            self.events.put(("ready", p))
+        except Exception as e:
+            log.exception("falha ao iniciar")
+            self.events.put(("error", str(e)))
+
+    def stop(self) -> None:
+        if self.overlay:
+            self.overlay.destroy()
+            self.overlay = None
+        if self.pipe:
+            self.pipe.stop()
+            self.pipe = None
+        self.state = "idle"
+        self.btn.config(text="Iniciar", state="normal")
+        self.set_status("Parado")
+
+    def quit(self) -> None:
+        self.stop()
+        self.root.destroy()
+
+    def poll(self) -> None:
+        try:
+            while True:
+                linha = self.logq.get_nowait()
+                self.text.config(state="normal")
+                self.text.insert("end", linha + "\n")
+                if int(self.text.index("end-1c").split(".")[0]) > 400:
+                    self.text.delete("1.0", "100.0")
+                self.text.see("end")
+                self.text.config(state="disabled")
+        except queue.Empty:
+            pass
+        try:
+            while True:
+                tipo, dado = self.events.get_nowait()
+                if tipo == "ready":
+                    self.pipe = dado
+                    self.overlay = Overlay(self.cfg, dado.sub_q, dado.on_final, self.stop, master=self.root)
+                    self.state = "running"
+                    self.btn.config(text="Parar", state="normal")
+                    self.set_status(f"Rodando ({dado.device})")
+                else:
+                    self.state = "idle"
+                    self.btn.config(state="normal")
+                    self.set_status("Erro ao iniciar")
+                    messagebox.showerror("Erro ao iniciar", dado)
+        except queue.Empty:
+            pass
+        self.root.after(150, self.poll)
+
+
+if __name__ == "__main__":
+    App().root.mainloop()

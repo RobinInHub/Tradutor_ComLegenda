@@ -6,7 +6,7 @@ import sys
 import textwrap
 import time
 import tkinter as tk
-from typing import Callable
+from typing import Callable, Optional
 
 from config import Config
 from translator import Subtitle
@@ -21,9 +21,10 @@ def wrap(text: str, width: int, max_lines: int) -> str:
 
 class Overlay:
     def __init__(self, cfg: Config, sub_q: "queue.Queue", on_final: Callable[[Subtitle], None],
-                 on_close: Callable[[], None]) -> None:
+                 on_close: Callable[[], None], master: Optional[tk.Misc] = None) -> None:
         self.cfg, self.q, self.on_final, self.on_close = cfg, sub_q, on_final, on_close
-        r = self.root = tk.Tk()
+        self.alive = True
+        r = self.root = tk.Toplevel(master) if master is not None else tk.Tk()
         r.overrideredirect(True)
         r.attributes("-topmost", True)
         r.configure(bg=KEY)
@@ -39,8 +40,6 @@ class Overlay:
         self.cv.pack(fill="both", expand=True)
         self.w, self.h = w, h
         self.last = time.monotonic()
-        self.last_sub: Subtitle | None = None
-        self.sub_text = ("", "")
         for wd in (r, self.cv):
             wd.bind("<Button-1>", lambda e: setattr(self, "_d", (e.x, e.y)))
             wd.bind("<B1-Motion>", self._drag)
@@ -53,8 +52,18 @@ class Overlay:
         self.root.geometry(f"+{self.root.winfo_x() + e.x - dx}+{self.root.winfo_y() + e.y - dy}")
 
     def close(self) -> None:
+        """Fechar pela janela (Esc ou botao direito): avisa o dono e destroi."""
+        if not self.alive:
+            return
+        self.alive = False
         self.on_close()
         self.root.destroy()
+
+    def destroy(self) -> None:
+        """Fechar por codigo (botao Parar)."""
+        if self.alive:
+            self.alive = False
+            self.root.destroy()
 
     def _text(self, x: int, y: int, txt: str, size: int, color: str, anchor: str) -> None:
         if not txt:
@@ -81,6 +90,8 @@ class Overlay:
                        int(c.font_size * 0.6), "#b8d8ff", "s")
 
     def tick(self) -> None:
+        if not self.alive:
+            return
         try:
             while True:
                 s = self.q.get_nowait()

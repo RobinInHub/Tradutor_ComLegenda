@@ -3,14 +3,14 @@ source_lang: auto        # auto, en, es, fr, ja...
 target_lang: pt-BR
 
 # Reconhecimento (faster-whisper)
-model: small             # tiny | base | small | distil-large-v3 (so ingles) | pasta local
+model: small             # tiny | base | small | distil-large-v3 (so ingles) | pasta local (ex: C:/modelos/whisper-small)
 device: auto             # auto (CUDA float16 -> CPU int8) | cuda | cpu
 beam_size: 1             # 1 = mais rapido; 3-5 = mais preciso
 
 # Janela deslizante
-step_s: 0.7              # intervalo entre textos parciais
-max_utterance_s: 6.0     # tamanho maximo de cada trecho
-endpoint_silence_s: 0.5  # silencio que finaliza a frase
+step_s: 1.2              # intervalo entre textos parciais
+max_utterance_s: 10.0    # tamanho maximo de cada trecho
+endpoint_silence_s: 0.9  # silencio que finaliza a frase
 preroll_s: 0.3
 energy_threshold: 0.006  # sensibilidade (menor = mais sensivel)
 max_queue_s: 3.0         # descarta audio mais velho que isso
@@ -22,11 +22,11 @@ audio_device: ""         # parte do nome do dispositivo; vazio = saida padrao
 translator: argos
 
 # Legenda
-show_original: true
-font_size: 28
-max_lines: 2
-max_chars_line: 55
-hide_after_s: 4.0
+show_original: false
+font_size: 24
+max_lines: 3
+max_chars_line: 50
+hide_after_s: 8.0
 overlay_bottom_margin: 90
 
 # Saida

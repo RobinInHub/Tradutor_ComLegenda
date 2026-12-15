@@ -7,12 +7,14 @@ import queue
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 # Evita o Stanza do Argos (baixa metadados e falhou por permissao/rede). Antes de importar o Argos.
 os.environ.setdefault("ARGOS_CHUNK_TYPE", "MINISBD")
 
+import modelos
 from asr import StreamingTranscriber, load_model
 from audio_capture import AudioCapture
 from config import BASE, Config
@@ -59,7 +61,7 @@ class Transcript:
 
 class Pipeline:
     def __init__(self, cfg: Config) -> None:
-        self.cfg = cfg
+        self.cfg = replace(cfg, model=modelos.resolver(cfg.model))  # nome do catalogo -> pasta local
         self.stop_ev = threading.Event()
         self.sub_q: queue.Queue = queue.Queue()
         self.audio_q: queue.Queue = queue.Queue(maxsize=max(10, int(cfg.max_queue_s / 0.03)))

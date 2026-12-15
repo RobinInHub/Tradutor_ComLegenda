@@ -17,6 +17,7 @@ from tkinter import filedialog, messagebox, ttk
 import yaml
 from dataclasses import asdict
 
+import modelos
 from config import BASE, Config, load_config
 from overlay import Overlay
 from pipeline import Pipeline, audio_device_names
@@ -59,7 +60,7 @@ class App:
     def __init__(self) -> None:
         self.root = tk.Tk()
         self.root.title("Legenda PT")
-        self.root.geometry("560x780")
+        self.root.geometry("600x800")
         self.cfg, _ = load_config([])
         self.logq: queue.Queue = queue.Queue()
         self.events: queue.Queue = queue.Queue()
@@ -90,24 +91,37 @@ class App:
         f = ttk.Frame(self.root, padding=10)
         f.pack(fill="x")
         self.vars: dict = {}
-        for i, (key, rotulo, tipo, opcoes) in enumerate(CAMPOS):
+        linha = 0
+        for key, rotulo, tipo, opcoes in CAMPOS:
             val = getattr(self.cfg, key)
-            ttk.Label(f, text=rotulo).grid(row=i, column=0, sticky="w", pady=2)
+            ttk.Label(f, text=rotulo).grid(row=linha, column=0, sticky="w", pady=2)
             if tipo == "check":
                 v = tk.BooleanVar(value=bool(val))
-                ttk.Checkbutton(f, variable=v).grid(row=i, column=1, sticky="w")
+                ttk.Checkbutton(f, variable=v).grid(row=linha, column=1, sticky="w")
             else:
                 v = tk.StringVar(value=str(val))
-                if tipo == "combo":
+                if tipo == "model":
+                    w = ttk.Combobox(f, textvariable=v, values=modelos.nomes(), width=34)
+                    w.bind("<<ComboboxSelected>>", lambda e: self.atualizar_modelo())
+                    w.bind("<KeyRelease>", lambda e: self.atualizar_modelo())
+                elif tipo == "combo":
                     w = ttk.Combobox(f, textvariable=v, values=opcoes, width=34)
                 elif tipo == "audio":
                     w = ttk.Combobox(f, textvariable=v, values=[""] + audio_device_names(), width=34)
                 else:
                     w = ttk.Entry(f, textvariable=v, width=37)
-                w.grid(row=i, column=1, sticky="we", pady=2)
+                w.grid(row=linha, column=1, sticky="we", pady=2)
                 if tipo == "model":
-                    ttk.Button(f, text="Pasta...", command=self.pick_model).grid(row=i, column=2, padx=4)
+                    bf = ttk.Frame(f)
+                    bf.grid(row=linha, column=2, padx=4)
+                    ttk.Button(bf, text="Pasta...", command=self.pick_model).pack(side="left")
+                    self.btn_baixar = ttk.Button(bf, text="Baixar", command=self.baixar_modelo)
+                    self.btn_baixar.pack(side="left", padx=(4, 0))
+                    linha += 1
+                    self.info_modelo = ttk.Label(f, text="", foreground="#555555")
+                    self.info_modelo.grid(row=linha, column=1, columnspan=2, sticky="w")
             self.vars[key] = v
+            linha += 1
         f.columnconfigure(1, weight=1)
 
         b = ttk.Frame(self.root, padding=(10, 4))
@@ -120,11 +134,36 @@ class App:
 
         self.text = tk.Text(self.root, height=14, wrap="word", state="disabled", font=("Consolas", 9))
         self.text.pack(fill="both", expand=True, padx=10, pady=(4, 10))
+        self.atualizar_modelo()
 
     def pick_model(self) -> None:
         d = filedialog.askdirectory(title="Pasta do modelo (com model.bin)")
         if d:
             self.vars["model"].set(d)
+            self.atualizar_modelo()
+
+    def atualizar_modelo(self) -> None:
+        self.info_modelo.config(text=modelos.descricao(self.vars["model"].get().strip()))
+
+    def baixar_modelo(self) -> None:
+        nome = self.vars["model"].get().strip()
+        if nome not in modelos.CATALOGO:
+            messagebox.showinfo("Baixar modelo", "Escolha um modelo da lista para baixar.")
+            return
+        if modelos.instalado(nome):
+            messagebox.showinfo("Baixar modelo", f"O modelo '{nome}' ja esta instalado.")
+            return
+        self.btn_baixar.config(state="disabled")
+        self.set_status(f"Baixando {nome}...")
+        threading.Thread(target=self._baixar, args=(nome,), daemon=True).start()
+
+    def _baixar(self, nome: str) -> None:
+        try:
+            modelos.baixar(nome)
+            self.events.put(("baixado", nome))
+        except Exception as e:
+            log.exception("falha ao baixar o modelo")
+            self.events.put(("erro_download", f"{nome}: {e}"))
 
     def read_cfg(self) -> Config:
         cfg = Config()
@@ -173,6 +212,17 @@ class App:
         except ValueError as e:
             messagebox.showerror("Valor invalido", str(e))
             return
+        nome = cfg.model
+        if nome in modelos.CATALOGO:
+            if not modelos.instalado(nome):
+                messagebox.showinfo("Modelo nao instalado",
+                                    f"O modelo '{nome}' ainda nao foi baixado. Clique em Baixar.")
+                return
+            if modelos.multilingue(nome) is False and cfg.source_lang != "en":
+                messagebox.showinfo("Modelo so ingles",
+                                    f"O modelo '{nome}' entende so ingles. Escolha 'Idioma falado' = en "
+                                    "ou use um modelo multilingue.")
+                return
         self.cfg = cfg
         self.state = "loading"
         self.btn.config(state="disabled")
@@ -231,7 +281,15 @@ class App:
                 tipo, dado = self.events.get_nowait()
             except queue.Empty:
                 return
-            if tipo == "ready":
+            if tipo == "baixado":
+                self.btn_baixar.config(state="normal")
+                self.set_status("Modelo baixado")
+                self.atualizar_modelo()
+            elif tipo == "erro_download":
+                self.btn_baixar.config(state="normal")
+                self.set_status("Falha no download")
+                messagebox.showerror("Falha no download", dado)
+            elif tipo == "ready":
                 self.pipe = dado
                 try:
                     log.info("Abrindo a janela da legenda...")

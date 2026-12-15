@@ -8,7 +8,7 @@ device: auto             # auto (CUDA float16 -> CPU int8) | cuda | cpu
 beam_size: 3             # 1 = mais rapido; 3-5 = mais preciso
 
 # Janela deslizante
-step_s: 2.0              # intervalo entre textos parciais
+step_s: 60.0             # intervalo dos parciais; valor alto = sem parciais (so aparece a frase traduzida)
 max_utterance_s: 14.0    # tamanho maximo de cada trecho
 endpoint_silence_s: 1.2  # silencio que finaliza a frase
 preroll_s: 0.3

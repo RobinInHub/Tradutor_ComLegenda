@@ -23,9 +23,9 @@ from config import Config
 
 log = logging.getLogger("traducao")
 
-# False: textos parciais aparecem no idioma original e so a frase final e traduzida
-# (traducao mais coerente e sem fila). True: traduz tambem os parciais.
-TRADUZIR_PARCIAIS = False
+# False: so aparece a legenda ja traduzida (a frase final). True: mostra tambem os textos
+# parciais, no idioma original, enquanto a frase ainda esta sendo falada.
+MOSTRAR_PARCIAIS = False
 PAUSA_APOS_FALHA_S = 20.0
 
 
@@ -156,12 +156,13 @@ class TranslatorWorker(threading.Thread):
                 except queue.Empty:
                     break
             finais = [u for u in items if u.kind == "final"]
-            if not finais and not TRADUZIR_PARCIAIS:
-                u = items[-1]  # parcial: mostra o original, sem gastar tempo traduzindo
-                self.out_q.put(Subtitle(u.kind, u.text, u.text, u.lang, u.t0, u.t1, u.t_cap,
-                                        u.wait_ms, u.asr_ms, 0.0))
+            if not finais:
+                if MOSTRAR_PARCIAIS:
+                    u = items[-1]
+                    self.out_q.put(Subtitle(u.kind, u.text, u.text, u.lang, u.t0, u.t1, u.t_cap,
+                                            u.wait_ms, u.asr_ms, 0.0))
                 continue
-            for u in (finais or [items[-1]]):
+            for u in finais:
                 t = time.monotonic()
                 out = self.tr.translate(u.text, u.lang)
                 self.out_q.put(Subtitle(u.kind, u.text, out, u.lang, u.t0, u.t1, u.t_cap,

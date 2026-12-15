@@ -18,6 +18,7 @@ from config import Config
 
 log = logging.getLogger("asr")
 FRAME_S = FRAME / SR
+LIMIAR_IDIOMA = 0.3  # com idioma fixo: abaixo desta probabilidade do idioma escolhido, a fala e ignorada
 
 
 @dataclass
@@ -90,12 +91,30 @@ class StreamingTranscriber(threading.Thread):
         self.lang: Optional[str] = None if cfg.source_lang == "auto" else cfg.source_lang
         self.n_frames = 0  # contador global para timestamps
 
+    @staticmethod
+    def _prob(info: Any, lang: str) -> float:
+        for l, p in (getattr(info, "all_language_probs", None) or []):
+            if l == lang:
+                return float(p)
+        return 0.0
+
     def _decode(self, audio: np.ndarray) -> tuple[str, str]:
-        segs, info = self.model.transcribe(
-            audio, language=self.lang, task=self.task, beam_size=self.cfg.beam_size,
-            vad_filter=True, vad_parameters={"min_silence_duration_ms": 300},
-            condition_on_previous_text=False, without_timestamps=True, temperature=0.0)
-        return " ".join(s.text.strip() for s in segs).strip(), info.language
+        def run(lang: Optional[str]) -> tuple[Any, Any]:
+            return self.model.transcribe(
+                audio, language=lang, task=self.task, beam_size=self.cfg.beam_size,
+                vad_filter=True, vad_parameters={"min_silence_duration_ms": 300},
+                condition_on_previous_text=False, without_timestamps=True, temperature=0.0)
+
+        # Detecta o idioma antes (o texto so e decodificado ao percorrer os segmentos).
+        segs, info = run(None)
+        lang = info.language
+        if self.lang is not None and lang != self.lang:
+            # Idioma fixo escolhido: ignora a fala de outros idiomas.
+            if self._prob(info, self.lang) < LIMIAR_IDIOMA:
+                return "", self.lang
+            segs, info = run(self.lang)
+            lang = self.lang
+        return " ".join(s.text.strip() for s in segs).strip(), lang
 
     def _emit(self, kind: str, frames: list, t_cap: float, first_idx: int) -> None:
         audio = np.concatenate(frames)
